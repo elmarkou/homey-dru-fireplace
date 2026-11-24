@@ -7,7 +7,8 @@
     "notOn": "Zet de haard eerst aan",
     "notConnected": "Dru gateway niet verbonden",
     "unreachable": "Dru gateway op __address__:__port__ niet bereikbaar",
-    "noDevice": "Voeg eerst een Dru haard toe"
+    "noDevice": "Voeg eerst een Dru haard toe",
+    "noResponse": "De haard reageerde niet, probeer het opnieuw."
   },
   "widget": {
     "slide": "Schuif omhoog en houd 2 seconden vast om te ontsteken",

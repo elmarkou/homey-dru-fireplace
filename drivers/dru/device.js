@@ -178,6 +178,7 @@ class DruDevice extends Homey.Device {
     this.homey.clearInterval(this.fastTimer);
     this.homey.clearTimeout(this.reconnectTimer);
     this.homey.clearTimeout(this.settleTimer);
+    this.homey.clearTimeout(this.recheckTimer);
     const { socket } = this;
     this.socket = null;
     this.client = null;
@@ -192,7 +193,13 @@ class DruDevice extends Homey.Device {
   async write(register, value) {
     if (!this.client) throw new Error(this.homey.__('error.notConnected'));
     this.log('Write', register, value);
-    await this.client.writeSingleRegister(register, value);
+    try {
+      await this.client.writeSingleRegister(register, value);
+    } catch (err) {
+      // jsmodbus rejects with plain objects, which Homey would show as "[object Object]".
+      this.error('Write failed:', err.message || err.err || err);
+      throw new Error(this.homey.__('error.noResponse'));
+    }
     // Give the fireplace a moment before reading again, one read after the command.
     this.quietUntil = Date.now() + SETTLE_MS;
     this.homey.clearTimeout(this.settleTimer);
@@ -210,24 +217,37 @@ class DruDevice extends Homey.Device {
       const flame = await this.read(REG_FLAME);
       const rssi = await this.read(REG_RSSI);
 
-      if (status !== this.getCapabilityValue('status_raw') || flame !== this.lastFlame) this.log('Status', status, 'flame', flame, 'fault', fault);
+      await this.setCapabilityValue('measure_temperature', temp / 10);
+      await this.setCapabilityValue('signal_strength', Math.round(-rssi / 2));
+
+      // The gateway now and then returns a one-off wrong status or fault (seen at night with the fireplace off:
+      // eco wave, pilot flame and alarm flipping on and off). Only accept a change once a second read agrees.
+      const changed = status !== this.getCapabilityValue('status_raw') || fault !== this.getCapabilityValue('fault_code');
+      const seen = `${status}/${fault}`;
+      if (changed && seen !== this.unconfirmed) {
+        this.log('Status', status, 'fault', fault, 'flame', flame, '(checking again)');
+        this.unconfirmed = seen;
+        this.homey.clearTimeout(this.recheckTimer);
+        this.recheckTimer = this.homey.setTimeout(() => this.poll(), 2000);
+        return;
+      }
+      this.unconfirmed = null;
+      if (changed || flame !== this.lastFlame) this.log('Status', status, 'flame', flame, 'fault', fault);
       this.lastFlame = flame;
       const main = Boolean(status & STATUS.MAIN);
       await this.setCapabilityValue('onoff', main);
-      await this.setCapabilityValue('burner2', Boolean(status & STATUS.BURNER2));
+      await this.setCapabilityValue('burner2', main && Boolean(status & STATUS.BURNER2)); // meaningless while off
       await this.setCapabilityValue('pilot_flame', Boolean(status & STATUS.PILOT));
-      await this.setCapabilityValue('eco_wave', Boolean(status & STATUS.ECO_WAVE));
+      await this.setCapabilityValue('eco_wave', main && Boolean(status & STATUS.ECO_WAVE));
       await this.setCapabilityValue('status_raw', status);
       await this.setCapabilityValue('fault_code', fault);
       await this.setCapabilityValue('alarm_generic', fault !== 0);
-      await this.setCapabilityValue('measure_temperature', temp / 10);
       if (flame <= 100) await this.setCapabilityValue('dim', flame / 100); // 254 = no height set (e.g. just ignited), keep last value
       if (this.restoreFlame && main) {
         // After ignition the fireplace burns at minimum (reads 254): send the last flame height like the Dru app does.
         this.restoreFlame = false;
         if (flame > 100) await this.write(REG_FLAME, Math.round(this.getCapabilityValue('dim') * 100) || 100);
       }
-      await this.setCapabilityValue('signal_strength', Math.round(-rssi / 2));
     } catch (err) {
       this.error('Poll failed:', err.message || err.err || err);
       // Modbus exceptions mean the link is fine; anything else (timeout, closed) forces a reconnect.
