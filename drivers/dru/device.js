@@ -249,7 +249,8 @@ class DruDevice extends Homey.Device {
         if (flame > 100) await this.write(REG_FLAME, Math.round(this.getCapabilityValue('dim') * 100) || 100);
       }
     } catch (err) {
-      this.error('Poll failed:', err.message || err.err || err);
+      const code = err.response && err.response.body && err.response.body.code;
+      this.error('Poll failed:', err.message || err.err || err, code !== undefined ? `code ${code}` : '');
       // Modbus exceptions mean the link is fine; anything else (timeout, closed) forces a reconnect.
       if (err.err !== 'ModbusException' && this.socket) this.socket.destroy();
     } finally {
